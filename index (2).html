@@ -1,0 +1,146 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Winflow</title>
+<link rel="manifest" href="/app.webmanifest"><link rel="icon" href="/icon.svg"><meta name="mobile-web-app-capable" content="yes"><meta name="theme-color" content="#0f3d4c">
+<style>
+:root{--bg:#f7f9fb;--fg:#14232b;--card:#fff;--line:#d9e2e7;--side:#0f3d4c;--accent:#0e7c86}
+@media(prefers-color-scheme:dark){:root{--bg:#10181c;--fg:#e6eef1;--card:#1a262c;--line:#2c3b43;--side:#0a2a35;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg);height:100dvh}
+[hidden]{display:none!important}
+input,button{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+button{background:var(--accent);color:#fff;border:0;cursor:pointer}
+.box{max-width:320px;margin:14vh auto;display:grid;gap:10px;padding:16px}
+#app{display:grid;grid-template-columns:260px 1fr;height:100%}
+aside{background:var(--side);color:#fff;overflow:auto;padding:12px}
+aside button{display:block;width:100%;text-align:left;background:none;padding:8px}
+aside button.on{background:var(--accent)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#7b8d95;margin-right:8px}.dot.live{background:#4ade80}
+main{display:flex;flex-direction:column;min-width:0;min-height:0}
+header,#send{padding:10px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center}
+#log{flex:1;overflow:auto;padding:12px}
+.msg{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 11px;margin:6px 0;width:fit-content;max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.mine{margin-left:auto;border-color:var(--accent)}.msg small{display:block;opacity:.65}.msg a{color:var(--accent);display:block}
+#text{flex:1;min-width:0}
+dialog{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;width:min(360px,92vw)}
+dialog form{display:grid;gap:8px;margin-bottom:18px}
+@media(max-width:650px){#app{grid-template-columns:1fr;grid-template-rows:35% 65%}}
+</style>
+<form id="login" class="box">
+  <h1>Winflow</h1>
+  <input name="username" placeholder="Username" required autocomplete="username">
+  <input name="password" type="password" placeholder="Password" required>
+  <button>Log in</button><div id="err" role="alert"></div>
+</form>
+<div id="app" hidden>
+  <aside>
+    <h2>Winflow</h2><div id="who"></div>
+    <h4>Groups</h4><div id="groups"></div>
+    <h4>Team</h4><div id="team"></div><hr>
+    <button id="adminBtn">Manage team and groups</button><button id="out">Log out</button>
+  </aside>
+  <main>
+    <header><b id="title">Choose a group or teammate</b></header>
+    <div id="log"></div>
+    <form id="send" hidden>
+      <input type="file" id="file" hidden><button type="button" id="attach" aria-label="Attach file">📎</button>
+      <input id="text" placeholder="Write a message" autocomplete="off"><button>Send</button>
+    </form>
+  </main>
+</div>
+<dialog id="admin">
+  <form id="userForm"><b>Add member or reset password</b>
+    <input name="name" placeholder="Full name"><input name="username" placeholder="Username" required>
+    <input name="password" placeholder="Password (8+ characters)" required><button>Save member</button></form>
+  <form id="groupForm"><b>Create or update group</b>
+    <input name="name" placeholder="Group name, e.g. Landlord data" required><div id="picks"></div><button>Save group</button></form>
+  <form id="removeForm"><b>Remove a member</b><select name="id"></select><button>Remove access</button></form>
+  <button id="close">Close</button>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+let S, chat = null, es;
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text ?? ''; if (cls) e.className = cls; return e; };
+async function api(path, data) {
+  const r = await fetch('/api/' + path, data && { method: 'POST', body: JSON.stringify(data) });
+  const j = await r.json();
+  if (!r.ok) { if (r.status === 401 && path !== 'login') location.reload(); throw new Error(j.error); }
+  return j;
+}
+const seen = (k, v) => v ? localStorage.setItem(S.me.id + k, v) : +localStorage.getItem(S.me.id + k);
+const dm = id => 'd:' + [S.me.id, id].sort().join(':');
+
+async function refresh() {
+  S = await api('state');
+  $('login').hidden = true; $('app').hidden = false;
+  $('who').textContent = 'Signed in as ' + S.me.name;
+  $('adminBtn').hidden = !S.me.admin;
+  if (chat) await show();
+  const item = (key, label, online) => {
+    const b = el('button', '', key === chat ? 'on' : '');
+    if (online !== undefined) b.append(el('span', '', 'dot' + (online ? ' live' : '')));
+    b.append(label + (online !== undefined ? (online ? ' (online)' : ' (offline)') : '') + (key !== chat && S.last[key] > seen(key) ? ' • new' : ''));
+    b.onclick = () => { chat = key; $('title').textContent = label; $('send').hidden = false; $('log').replaceChildren(); refresh(); };
+    return b;
+  };
+  $('groups').replaceChildren(...S.groups.map(g => item('g:' + g.id, g.name)));
+  $('team').replaceChildren(...S.users.filter(u => u.active && u.id !== S.me.id).map(u => item(dm(u.id), u.name, u.online)));
+}
+async function show() {
+  const key = chat, list = await api('messages?chat=' + key);
+  if (key !== chat) return;
+  $('log').replaceChildren(...list.map(m => {
+    const d = el('div', '', 'msg' + (m.from === S.me.id ? ' mine' : ''));
+    d.append(el('small', (S.users.find(u => u.id === m.from)?.name || '') + ', ' + new Date(m.at).toLocaleString()), m.text);
+    if (m.file) { const a = el('a', '📄 ' + m.file.name); a.href = '/api/file/' + m.file.id; d.append(a); }
+    return d;
+  }));
+  $('log').scrollTop = $('log').scrollHeight;
+  if (list.length) seen(key, list.at(-1).at);
+}
+async function start() {
+  await refresh();
+  es = new EventSource('/api/events'); es.onmessage = () => refresh();
+}
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  try { await api('login', Object.fromEntries(new FormData(e.target))); e.target.reset(); await start(); }
+  catch (x) { $('err').textContent = x.message; }
+};
+$('out').onclick = async () => { await api('logout', {}); location.reload(); };
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => $('attach').textContent = $('file').files[0] ? '📎 1' : '📎';
+$('send').onsubmit = async e => {
+  e.preventDefault();
+  const f = $('file').files[0], data = { chat, text: $('text').value };
+  if (!data.text.trim() && !f) return;
+  try {
+    if (f) {
+      if (f.size > 5e6) throw new Error('File must be under 5 MB.');
+      const url = await new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(f); });
+      data.file = { name: f.name, data: url.split(',')[1] };
+    }
+    await api('send', data);
+    $('text').value = ''; $('file').value = ''; $('attach').textContent = '📎';
+  } catch (x) { alert(x.message); }
+};
+$('adminBtn').onclick = () => {
+  const others = S.users.filter(u => u.active && u.id !== S.me.id);
+  $('picks').replaceChildren(...others.map(u => {
+    const l = el('label'), c = el('input'); c.type = 'checkbox'; c.value = u.id;
+    l.style.display = 'block'; l.append(c, ' ' + u.name); return l;
+  }));
+  $('removeForm').id.replaceChildren(...others.map(u => new Option(u.name, u.id)));
+  $('admin').showModal();
+};
+$('close').onclick = () => $('admin').close();
+for (const [form, path] of [['userForm', 'admin/user'], ['groupForm', 'admin/group'], ['removeForm', 'admin/disable']])
+  $(form).onsubmit = async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    if (form === 'groupForm') data.members = [...$('picks').querySelectorAll(':checked')].map(c => c.value);
+    if (form === 'removeForm' && !confirm('Remove this member?')) return;
+    try { await api(path, data); e.target.reset(); $('admin').close(); await refresh(); }
+    catch (x) { alert(x.message); }
+  };
+start().catch(() => {});
+</script>
